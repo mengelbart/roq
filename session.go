@@ -37,8 +37,7 @@ type ReceiveStream interface {
 
 // QlogConnection is implemented by Connections that can provide the qlog trace
 // of the underlying QUIC connection. A Session whose Connection implements it
-// logs its RoQ events into that trace, provided the trace was created with the
-// RoQ event schema. QUICGoConnection implements it.
+// logs its RoQ events into that trace. QUICGoConnection implements it.
 type QlogConnection interface {
 	QlogTrace() qlogwriter.Trace
 }
@@ -140,7 +139,7 @@ func newQlogger(conn Connection, config *sessionConfig) *qlogger {
 		}
 		trace = qc.QlogTrace()
 	}
-	if trace == nil || !trace.SupportsSchemas(qlog.EventSchema) {
+	if trace == nil {
 		return nil
 	}
 	return &qlogger{

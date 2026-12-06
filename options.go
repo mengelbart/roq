@@ -75,9 +75,7 @@ func WithUnknownFlowBufferSize(flows int) Option {
 	}
 }
 
-// WithQlogTrace sets the qlog trace the session logs its RoQ events to. RoQ
-// events are only logged if the trace was created with the RoQ event schema, see
-// [github.com/mengelbart/roq/qlog.DefaultConnectionTracer].
+// WithQlogTrace sets the qlog trace the session logs its RoQ events to.
 //
 // It is only needed for connections that do not implement QlogConnection: a
 // session on a QUICGoConnection picks up the trace of the QUIC connection by
