@@ -3,11 +3,13 @@ package roq
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
 
 	"github.com/mengelbart/roq/qlog"
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/qlogwriter"
 	"github.com/quic-go/quic-go/quicvarint"
 )
@@ -150,23 +152,34 @@ func newQlogger(conn Connection, config *sessionConfig) *qlogger {
 }
 
 func (s *Session) start() {
-	// The receive loops run until the session context is cancelled or the
-	// connection fails, and only ever return a non-nil error describing why.
-	// There is nothing left to act on here: close has already run by then, or
-	// is what stopped them in the first place.
 	if s.acceptDatagrams {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			_ = s.receiveDatagrams()
+			s.closeOnConnError(s.receiveDatagrams())
 		}()
 	}
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		_ = s.receiveUniStreams()
+		s.closeOnConnError(s.receiveUniStreams())
 	}()
+}
+
+// closeOnConnError closes the session after a receive loop failed with err,
+// unless the loop stopped because the session is already closing. It uses the
+// application error code of the connection error, if there is one.
+func (s *Session) closeOnConnError(err error) {
+	if s.ctx.Err() != nil {
+		return
+	}
+	code, reason := uint64(ErrRoQGeneralError), err.Error()
+	var appErr *quic.ApplicationError
+	if errors.As(err, &appErr) {
+		code, reason = uint64(appErr.ErrorCode), appErr.ErrorMessage
+	}
+	s.close(code, reason)
 }
 
 func (s *Session) NewSendFlow(id uint64) (*SendFlow, error) {

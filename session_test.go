@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/quicvarint"
 )
 
@@ -126,6 +127,11 @@ type stubConn struct {
 	closeCode   uint64
 	closeOnce   sync.Once
 	closed      chan struct{}
+
+	// connErr is returned by the receive calls once failed is closed.
+	connErr  error
+	failOnce sync.Once
+	failed   chan struct{}
 }
 
 func newStubConn() *stubConn {
@@ -133,7 +139,16 @@ func newStubConn() *stubConn {
 		datagrams: make(chan []byte, 8),
 		streams:   make(chan ReceiveStream, 8),
 		closed:    make(chan struct{}),
+		failed:    make(chan struct{}),
 	}
+}
+
+// fail makes the connection fail with err, as when the peer closes it.
+func (c *stubConn) fail(err error) {
+	c.failOnce.Do(func() {
+		c.connErr = err
+		close(c.failed)
+	})
 }
 
 func (c *stubConn) SendDatagram([]byte) error { return nil }
@@ -142,6 +157,8 @@ func (c *stubConn) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 	select {
 	case d := <-c.datagrams:
 		return d, nil
+	case <-c.failed:
+		return nil, c.connErr
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -159,6 +176,8 @@ func (c *stubConn) AcceptUniStream(ctx context.Context) (ReceiveStream, error) {
 	select {
 	case s := <-c.streams:
 		return s, nil
+	case <-c.failed:
+		return nil, c.connErr
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -488,4 +507,52 @@ func TestNewReceiveFlowDoesNotStrandBufferedFlow(t *testing.T) {
 		t.Fatalf("Read returned %q, want %q", buf[:n], "x")
 	}
 	closeWithin(t, s, 5*time.Second)
+}
+
+// When the connection fails, e.g. because the peer closed it, the session closes
+// with the connection's application error code and unblocks pending reads.
+func TestCloseOnConnectionError(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		acceptDatagrams bool
+		err             error
+		wantCode        uint64
+	}{
+		{"application error", true, &quic.ApplicationError{Remote: true, ErrorCode: 42, ErrorMessage: "bye"}, 42},
+		{"application error without datagrams", false, &quic.ApplicationError{Remote: true, ErrorCode: 42}, 42},
+		{"idle timeout", true, &quic.IdleTimeoutError{}, ErrRoQGeneralError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newStubConn()
+			s, err := NewSession(c, tc.acceptDatagrams)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := s.NewReceiveFlow(0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			readErr := make(chan error, 1)
+			go func() {
+				_, err := f.Read(make([]byte, 16))
+				readErr <- err
+			}()
+
+			c.fail(tc.err)
+
+			select {
+			case err := <-readErr:
+				if err == nil {
+					t.Error("Read returned nil error after the connection failed")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Read still blocked after the connection failed")
+			}
+			var sessErr SessionError
+			if err := s.isClosed(); !errors.As(err, &sessErr) || sessErr.Code() != tc.wantCode {
+				t.Errorf("isClosed() = %v, want SessionError with code %v", err, tc.wantCode)
+			}
+			closeWithin(t, s, time.Second)
+		})
+	}
 }
