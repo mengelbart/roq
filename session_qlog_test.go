@@ -12,25 +12,14 @@ import (
 )
 
 // fakeTrace is a qlogwriter.Trace that hands out recorders collecting events in
-// memory. schemas are the event schemas it claims to support.
+// memory.
 type fakeTrace struct {
-	schemas []string
-
 	mutex     sync.Mutex
 	recorders []*fakeRecorder
 }
 
 func newFakeTrace() *fakeTrace {
-	return &fakeTrace{schemas: []string{qlog.EventSchema}}
-}
-
-func (t *fakeTrace) SupportsSchemas(schema string) bool {
-	for _, s := range t.schemas {
-		if s == schema {
-			return true
-		}
-	}
-	return false
+	return &fakeTrace{}
 }
 
 func (t *fakeTrace) AddProducer() qlogwriter.Recorder {
@@ -139,15 +128,13 @@ func TestQlogTraceFromConnection(t *testing.T) {
 	tr.only(t)
 }
 
-// A connection without a trace, or with one that does not carry the RoQ event
-// schema, must leave the session without a recorder.
-func TestQlogWithoutRoQSchema(t *testing.T) {
+// A connection without a trace must leave the session without a recorder.
+func TestQlogWithoutTrace(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		conn Connection
 	}{
 		{"connection without a trace", newQlogStubConn(nil)},
-		{"trace without the RoQ schema", newQlogStubConn(&fakeTrace{schemas: []string{"urn:ietf:params:qlog:events:quic-12"}})},
 		{"connection that cannot report a trace", newStubConn()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
