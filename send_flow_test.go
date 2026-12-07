@@ -114,3 +114,62 @@ func TestNewSendStreamPriority(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Streams that are closed or cancelled are no longer tracked by the flow, so
+// flows that open a stream per frame do not accumulate them. Close still closes
+// the streams that are open.
+func TestSendFlowForgetsFinishedStreams(t *testing.T) {
+	c := newStubConn()
+	f := newFlow(c, 1, func() {}, nil, nil)
+
+	for i := range 100 {
+		rs, err := f.NewSendStream(context.Background(), 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i%2 == 0 {
+			if err := rs.Close(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			rs.CancelStream(ErrRoQFrameCancelled)
+		}
+	}
+	f.lock.Lock()
+	n := len(f.streams)
+	f.lock.Unlock()
+	if n != 0 {
+		t.Fatalf("flow tracks %d streams after closing all of them, want 0", n)
+	}
+
+	open := make([]*RTPSendStream, 3)
+	for i := range open {
+		rs, err := f.NewSendStream(context.Background(), 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		open[i] = rs
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, rs := range open {
+		if !rs.stream.(*stubSendStream).isClosed() {
+			t.Errorf("stream %d was not closed by SendFlow.Close", rs.stream.ID())
+		}
+	}
+	f.lock.Lock()
+	n = len(f.streams)
+	f.lock.Unlock()
+	if n != 0 {
+		t.Errorf("flow tracks %d streams after Close, want 0", n)
+	}
+
+	// Closing a stream after its flow must not deadlock or re-register it.
+	if err := open[0].Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.NewSendStream(context.Background(), 0, false); err == nil {
+		t.Error("NewSendStream succeeded on a closed flow")
+	}
+}
