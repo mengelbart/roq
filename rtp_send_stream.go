@@ -13,6 +13,8 @@ type RTPSendStream struct {
 	flowID      uint64
 	flowIDBytes []byte
 	qlog        *qlogger
+	// onDone is called when the stream is closed or cancelled.
+	onDone func()
 
 	// lock guards the fields below, which are mutated by every write.
 	lock       sync.Mutex
@@ -29,7 +31,6 @@ func newRTPSendStream(stream SendStream, flowID uint64, flowIDBytes []byte, qlog
 		flowID:      flowID,
 		flowIDBytes: flowIDBytes,
 		sentFlowID:  false,
-		buffer:      make([]byte, 0, 65536),
 		qlog:        qlog,
 	}, nil
 }
@@ -110,11 +111,20 @@ func (s *RTPSendStream) flush() error {
 // on flow control.
 func (s *RTPSendStream) CancelStream(errorCode uint64) {
 	s.stream.CancelWrite(errorCode)
+	s.done()
 }
 
 // Close closes the stream gracefully. It may be called concurrently with
 // WriteRTPBytes. Close does not flush the tail of a partially written frame, so
 // closing after a short write leaves the peer with a truncated final frame.
 func (s *RTPSendStream) Close() error {
-	return s.stream.Close()
+	err := s.stream.Close()
+	s.done()
+	return err
+}
+
+func (s *RTPSendStream) done() {
+	if s.onDone != nil {
+		s.onDone()
+	}
 }
